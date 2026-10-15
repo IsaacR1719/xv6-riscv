@@ -14,6 +14,7 @@ struct pstat {
   int ppid;              // Parent process ID
   char name[16];         // Command name
   int priority;
+  uint readyTime;
 };
 
 #endif

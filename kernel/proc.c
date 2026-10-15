@@ -7,6 +7,7 @@
 #include "defs.h"
 #include "pstat.h"
 
+extern uint ticks;
 struct cpu cpus[NCPU];
 
 struct proc proc[NPROC];
@@ -230,6 +231,7 @@ userinit(void)
   p->cwd = namei("/");
 
   p->state = RUNNABLE;
+  p->readyTime = ticks;    
 
   release(&p->lock);
 }
@@ -304,6 +306,7 @@ kfork(void)
 
   acquire(&np->lock);
   np->state = RUNNABLE;
+  p->readyTime = ticks;
   release(&np->lock);
 
   return pid;
@@ -558,6 +561,7 @@ yield(void)
   struct proc *p = myproc();
   acquire(&p->lock);
   p->state = RUNNABLE;
+  p->readyTime = ticks;
   sched();
   release(&p->lock);
 }
@@ -643,6 +647,7 @@ wakeup(void *chan)
       // go to sleep, also set it back to RUNNING.
       if (p->state == SLEEPING) {
         p->state = RUNNABLE;
+        p->readyTime = ticks;
       }
     }
     release(&p->lock);
@@ -667,6 +672,7 @@ kkill(int pid)
       if (p->state == SLEEPING) {
         // Wake process from sleep().
         p->state = RUNNABLE;
+        p->readyTime = ticks;
       }
       release(&p->lock);
       return 0;
@@ -776,6 +782,7 @@ getprocs(uint64 addr)
     ps.state = p->state;
     ps.size = p->sz;
     ps.priority = p->priority;
+    ps.readyTime = p->readyTime;
     safestrcpy(ps.name, p->name, sizeof(ps.name));
     release(&p->lock);
 

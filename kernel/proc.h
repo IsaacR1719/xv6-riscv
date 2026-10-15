@@ -90,6 +90,7 @@ struct proc {
   int pid;              // Process ID
   uint cputime;
   int priority;
+  uint readyTime;
 
   // wait_lock must be held when using this:
   struct proc *parent; // Parent process
