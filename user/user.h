@@ -1,11 +1,14 @@
 #define SBRK_ERROR ((char *)-1)
 
 struct stat;
+struct rusage;
+struct pstat;
 
 // system calls
 int fork(void);
 int exit(int) __attribute__((noreturn));
 int wait(int *);
+int wait2(int *,struct rusage*);
 int pipe(int *);
 int write(int, const void *, int);
 int read(int, void *, int);
@@ -25,7 +28,10 @@ char *sys_sbrk(int, int);
 int pause(int);
 int uptime(void);
 int sync(void);
-
+struct pstat;
+int getprocs(struct pstat*);
+int getpriority(void);
+int setpriority(int);
 // ulib.c
 int stat(const char *, struct stat *);
 char *strcpy(char *, const char *);

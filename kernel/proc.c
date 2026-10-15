@@ -5,6 +5,7 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "pstat.h"
 
 struct cpu cpus[NCPU];
 
@@ -124,6 +125,8 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
+  p->cputime = 0;
+  p->priority = 0; 
 
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
@@ -168,6 +171,7 @@ freeproc(struct proc *p)
   p->killed = 0;
   p->xstate = 0;
   p->state = UNUSED;
+  p->cputime = 0;
 }
 
 // Create a user page table for a given process, with no user memory,
@@ -274,6 +278,7 @@ kfork(void)
     return -1;
   }
   np->sz = p->sz;
+  np->priority = p->priority;  
 
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);
@@ -412,6 +417,56 @@ kwait(uint64 addr)
 
     // Wait for a child to exit.
     sleep_prepare(p); //DOC: wait-sleep
+    release(&wait_lock);
+    sleep();  
+    acquire(&wait_lock);
+  }
+}
+
+int
+wait2(uint64 addr, uint64 raddr)
+{
+  struct proc *pp;
+  int havekids, pid;
+  struct proc *p = myproc();
+  struct rusage ru;
+
+  acquire(&wait_lock);
+
+  for(;;){
+    havekids = 0;
+    for(pp = proc; pp < &proc[NPROC]; pp++){
+      if(pp->parent == p){
+        acquire(&pp->lock);
+        havekids = 1;
+        if(pp->state == ZOMBIE){
+          pid = pp->pid;
+          ru.cputime = pp->cputime;
+          if(addr != 0 && copyout(p->pagetable, p->sz, addr, (char *)&pp->xstate,
+                                  sizeof(pp->xstate)) < 0) {
+            release(&pp->lock);
+            release(&wait_lock);
+            return -1;
+          }
+          if(raddr != 0 && copyout(p->pagetable, p->sz, raddr, (char *)&ru,
+                                   sizeof(ru)) < 0) {
+            release(&pp->lock);
+            release(&wait_lock);
+            return -1;
+          }
+          freeproc(pp);
+          release(&pp->lock);
+          release(&wait_lock);
+          return pid;
+        }
+        release(&pp->lock);
+      }
+    }
+    if(!havekids || killed(p)){
+      release(&wait_lock);
+      return -1;
+    }
+    sleep_prepare(p);
     release(&wait_lock);
     sleep();
     acquire(&wait_lock);
@@ -700,4 +755,38 @@ procdump(void)
     printk("%d %s %s", p->pid, state, p->name);
     printk("\n");
   }
+}
+
+// Fill array addr (user space) with info on active processes.
+// Returns the number of processes found, or -1 on error.
+int
+getprocs(uint64 addr)
+{
+  struct proc *p;
+  struct pstat ps;
+  int n = 0;
+
+  for(p = proc; p < &proc[NPROC]; p++){
+    acquire(&p->lock);
+    if(p->state == UNUSED){
+      release(&p->lock);
+      continue;
+    }
+    ps.pid = p->pid;
+    ps.state = p->state;
+    ps.size = p->sz;
+    ps.priority = p->priority;
+    safestrcpy(ps.name, p->name, sizeof(ps.name));
+    release(&p->lock);
+
+    acquire(&wait_lock);          // p->parent is protected by wait_lock
+    ps.ppid = p->parent ? p->parent->pid : 0;
+    release(&wait_lock);
+
+    if(copyout(myproc()->pagetable, myproc()->sz, addr + n*sizeof(ps),
+               (char *)&ps, sizeof(ps)) < 0)
+      return -1;
+    n++;
+  }
+  return n;
 }

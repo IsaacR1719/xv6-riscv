@@ -37,6 +37,15 @@ sys_wait(void)
 }
 
 uint64
+sys_wait2(void)
+{
+  uint64 addr, raddr;
+  argaddr(0, &addr);
+  argaddr(1, &raddr);
+  return wait2(addr, raddr);
+}
+
+uint64
 sys_sbrk(void)
 {
   uint64 addr;
@@ -109,4 +118,35 @@ sys_uptime(void)
   xticks = ticks;
   release(&tickslock);
   return xticks;
+}
+
+uint64
+sys_getprocs(void)
+{
+  uint64 addr;
+  argaddr(0, &addr);
+  return getprocs(addr);
+}
+
+uint64
+sys_getpriority(void)
+{
+  return myproc()->priority;
+}
+
+// Set the calling process's priority (0-49). Returns old priority, or -1 if invalid.
+uint64
+sys_setpriority(void)
+{
+  int prio, old;
+  struct proc *p = myproc();
+
+  argint(0, &prio);
+  if(prio < 0 || prio > 49)
+    return -1;
+  acquire(&p->lock);
+  old = p->priority;
+  p->priority = prio;
+  release(&p->lock);
+  return old;
 }
