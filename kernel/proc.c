@@ -476,6 +476,13 @@ wait2(uint64 addr, uint64 raddr)
   }
 }
 
+// Effective priority used by the priority scheduler.
+static int
+effpriority(struct proc *p)
+{
+  return p->priority;
+}
+
 // Per-CPU process scheduler.
 // Each CPU calls scheduler() after setting itself up.
 // Scheduler never returns.  It loops, doing:
@@ -500,6 +507,7 @@ scheduler(void)
     intr_off();
 
     int found = 0;
+#if SCHED_POLICY == SCHED_RR
     for (p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
       if (p->state == RUNNABLE) {
@@ -520,6 +528,34 @@ scheduler(void)
       }
       release(&p->lock);
     }
+#else
+    struct proc *best = 0;
+    int bestprio = -1;
+    for (p = proc; p < &proc[NPROC]; p++) {
+      acquire(&p->lock);
+      if (p->state == RUNNABLE) {
+        int ep = effpriority(p);
+        if (ep > bestprio) {
+          bestprio = ep;
+          best = p;
+        }
+      }
+      release(&p->lock);
+    }
+    if (best) {
+      acquire(&best->lock);
+      if (best->state == RUNNABLE) {   // re-check: state may have changed
+        best->state = RUNNING;
+        c->proc = best;
+        swtch(&c->context, &best->context);
+        mycpu()->intena = 0;
+        c->proc = 0;
+        found = 1;
+      }
+      release(&best->lock);
+    }
+#endif
+
     if (found == 0) {
       // nothing to run; stop running on this core until an interrupt.
       asm volatile("wfi");
