@@ -480,7 +480,10 @@ wait2(uint64 addr, uint64 raddr)
 static int
 effpriority(struct proc *p)
 {
-  return p->priority;
+  int ep = p->priority + (ticks - p->readyTime);
+  if (ep > MAXEFFPRIORITY)
+    ep = MAXEFFPRIORITY;
+  return ep;
 }
 
 // Per-CPU process scheduler.
