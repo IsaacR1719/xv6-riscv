@@ -12,7 +12,6 @@
 #define FSSIZE      2000              // size of file system in blocks
 #define MAXPATH     128               // maximum file path name
 #define USERSTACK   1                 // user stack pages
-// Scheduling policies (choose one at compile time)
 #define SCHED_RR        0   // round-robin (original xv6)
 #define SCHED_PRIORITY  1   // highest priority first
 #define SCHED_POLICY    SCHED_PRIORITY

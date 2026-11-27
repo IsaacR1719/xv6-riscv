@@ -32,6 +32,7 @@ struct pstat;
 int getprocs(struct pstat*);
 int getpriority(void);
 int setpriority(int);
+int rename(const char*,const char*);
 // ulib.c
 int stat(const char *, struct stat *);
 char *strcpy(char *, const char *);
