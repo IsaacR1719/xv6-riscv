@@ -529,7 +529,184 @@ sys_pipe(void)
   return 0;
 }
 
+// ---- global rename lock: serializes renames so the cycle check is safe ----
+static struct sleeplock renamelk;   // zero-initialized = unlocked
+
+static void
+rename_lock(void)
+{
+  acquiresleep(&renamelk);
+}
+
+static void
+rename_unlock(void)
+{
+  releasesleep(&renamelk);
+}
+
+// lock both parents in inode-number order to avoid deadlock
+static void
+lock_parents(struct inode *dp, struct inode *ndp)
+{
+  if (dp == ndp) {
+    ilock(dp);
+  } else if (dp->inum < ndp->inum) {
+    ilock(dp);
+    ilock(ndp);
+  } else {
+    ilock(ndp);
+    ilock(dp);
+  }
+}
+
+static void
+unlock_parents(struct inode *dp, struct inode *ndp)
+{
+  iunlock(dp);
+  if (ndp != dp)
+    iunlock(ndp);
+}
+
+// is a == d, or an ancestor of d? walks ".." from d up to the root.
+// called with no inode locks held, under the rename lock.
+static int
+isancestor(struct inode *a, struct inode *d)
+{
+  struct inode *cur = idup(d), *next;
+  uint off;
+
+  for (;;) {
+    if (cur == a) {
+      iput(cur);
+      return 1;
+    }
+    if (cur->inum == ROOTINO) {
+      iput(cur);
+      return 0;
+    }
+    ilock(cur);
+    next = dirlookup(cur, "..", &off);
+    iunlockput(cur);
+    if (next == 0)
+      return 0;
+    cur = next;
+  }
+}
+
 uint64
-sys_rename(void){
-  return -1;
-} 
+sys_rename(void)
+{
+  char old[MAXPATH], new[MAXPATH];
+  char oname[DIRSIZ], nname[DIRSIZ];
+  struct inode *dp = 0, *ndp = 0, *ip = 0, *tp = 0, *ip2;
+  uint ooff, noff, dotoff;
+  struct dirent de;
+  int r = -1;
+
+  if (argstr(0, old, MAXPATH) < 0 || argstr(1, new, MAXPATH) < 0)
+    return -1;
+
+  rename_lock();
+  begin_op();
+
+  if ((dp = nameiparent(old, oname)) == 0 ||
+      (ndp = nameiparent(new, nname)) == 0)
+    goto out;
+
+  if (namecmp(oname, ".") == 0 || namecmp(oname, "..") == 0 ||
+      namecmp(nname, ".") == 0 || namecmp(nname, "..") == 0)
+    goto out;
+
+  // 1) find "old" and run the cycle check with no inode locks held
+  ilock(dp);
+  ip = dirlookup(dp, oname, &ooff);
+  iunlock(dp);
+  if (ip == 0)
+    goto out;
+  if (isancestor(ip, ndp))          // new parent is ip or inside ip
+    goto out;
+
+  // 2) lock parents in order, then repeat the lookups under the locks
+  lock_parents(dp, ndp);
+  ip2 = dirlookup(dp, oname, &ooff);
+  if (ip2 != ip) {                  // "old" changed meanwhile
+    if (ip2) iput(ip2);
+    goto unlock_out;
+  }
+  iput(ip2);
+
+  tp = dirlookup(ndp, nname, &noff);
+  if (tp == ip) {                   // same file: nothing to do
+    r = 0;
+    goto unlock_out;
+  }
+  if (tp == dp)                     // target is our own (non-empty) parent
+    goto unlock_out;
+
+  // 3) lock children after parents and check types
+  ilock(ip);
+  if (tp) {
+    ilock(tp);
+    if (ip->type == T_DIR && tp->type != T_DIR)
+      goto unlock_all;              // dir can't replace a file
+    if (ip->type != T_DIR && tp->type == T_DIR)
+      goto unlock_all;              // file can't replace a dir
+    if (tp->type == T_DIR && !isdirempty(tp))
+      goto unlock_all;              // target dir must be empty
+  }
+
+  // 4) add the new name first (the only step that can fail)
+  if (tp == 0) {
+    if (dirlink(ndp, nname, ip->inum) < 0)
+      goto unlock_all;
+  } else {
+    if (readi(ndp, 0, (uint64)&de, noff, sizeof(de)) != sizeof(de))
+      panic("rename: readi");
+    de.inum = ip->inum;
+    if (writei(ndp, 0, (uint64)&de, noff, sizeof(de)) != sizeof(de))
+      panic("rename: writei");
+    if (tp->type == T_DIR) {
+      ndp->nlink--;                 // tp's ".." no longer points at ndp
+      iupdate(ndp);
+    }
+    tp->nlink--;
+    iupdate(tp);
+  }
+
+  // 5) remove the old name
+  memset(&de, 0, sizeof(de));
+  if (writei(dp, 0, (uint64)&de, ooff, sizeof(de)) != sizeof(de))
+    panic("rename: writei");
+
+  // 6) directory moved to a new parent: fix ".." and parent link counts
+  if (ip->type == T_DIR && dp != ndp) {
+    struct inode *pp = dirlookup(ip, "..", &dotoff);
+    if (pp == 0)
+      panic("rename: no ..");
+    iput(pp);
+    if (readi(ip, 0, (uint64)&de, dotoff, sizeof(de)) != sizeof(de))
+      panic("rename: readi ..");
+    de.inum = ndp->inum;
+    if (writei(ip, 0, (uint64)&de, dotoff, sizeof(de)) != sizeof(de))
+      panic("rename: writei ..");
+    dp->nlink--;
+    iupdate(dp);
+    ndp->nlink++;
+    iupdate(ndp);
+  }
+  r = 0;
+
+unlock_all:
+  if (tp) iunlock(tp);
+  iunlock(ip);
+unlock_out:
+  unlock_parents(dp, ndp);
+out:
+  if (tp) iput(tp);                 // frees tp here if its nlink hit 0
+  if (ip) iput(ip);
+  if (dp) iput(dp);
+  if (ndp) iput(ndp);
+  end_op();
+  rename_unlock();
+  return r;
+}
